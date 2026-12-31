@@ -1,68 +1,128 @@
 import os
 import requests
 
-def analyze_market(symbol="BTCUSDT", interval="1h", limit=100):
-    url = f"https://api.binance.com/api/v3/klines?symbol={symbol}&interval={interval}&limit={limit}"
+def get_crypto_data(symbol="BTCUSDT", interval="1h", limit=100):
+    kc_symbol = symbol.replace("USDT", "-USDT")
+    kc_interval = "1hour" if "1h" in interval else "15min"
+    
+    # 1. KuCoin Public API (Works inside Iran without VPN)
     try:
+        url = f"https://api.kucoin.com/api/v1/market/candles?type={kc_interval}&symbol={kc_symbol}"
         res = requests.get(url, timeout=10)
-        data = res.json()
-    except Exception as e:
-        return f"Error fetching Binance data: {e}"
+        if res.status_code == 200:
+            res_json = res.json()
+            if res_json.get("code") == "200000":
+                raw_candles = res_json.get("data", [])[:limit]
+                raw_candles.reverse()
+                candles = []
+                for c in raw_candles:
+                    candles.append({
+                        "time": int(c[0]) * 1000,
+                        "open": float(c[1]),
+                        "high": float(c[3]),
+                        "low": float(c[4]),
+                        "close": float(c[2]),
+                        "volume": float(c[5])
+                    })
+                if candles:
+                    return candles
+    except Exception:
+        pass
 
-    candles_summary = []
-    for c in data[-30:]:
-        candles_summary.append(f"O:{c[1]} H:{c[2]} L:{c[3]} C:{c[4]}")
-    candles_text = "\n".join(candles_summary)
+    # 2. Binance Data Vision Mirror
+    try:
+        url = f"https://data-api.binance.vision/api/v3/klines?symbol={symbol}&interval={interval}&limit={limit}"
+        res = requests.get(url, timeout=7)
+        if res.status_code == 200:
+            data = res.json()
+            candles = []
+            for c in data:
+                candles.append({
+                    "time": c[0],
+                    "open": float(c[1]),
+                    "high": float(c[2]),
+                    "low": float(c[3]),
+                    "close": float(c[4]),
+                    "volume": float(c[5])
+                })
+            if candles:
+                return candles
+    except Exception:
+        pass
 
-    groq_api_key = os.getenv("GROQ_API_KEY")
-    if not groq_api_key:
+    return "Error: Could not retrieve market data from public endpoints."
+
+def run(user_message: str) -> str:
+    symbol = "BTCUSDT"
+    interval = "1h"
+
+    candles = get_crypto_data(symbol, interval, limit=100)
+    if isinstance(candles, str):
+        return candles
+
+    candles_summary = "\n".join([
+        f"[{c['time']}, {c['open']}, {c['high']}, {c['low']}, {c['close']}, {c['volume']}]"
+        for c in candles[-50:]
+    ])
+
+    api_key = os.environ.get("GROQ_API_KEY")
+    if not api_key:
         return "Error: GROQ_API_KEY environment variable is not set."
 
-    groq_url = "https://api.groq.com/openai/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {groq_api_key}",
-        "Content-Type": "application/json"
-    }
-
     prompt = f"""
-You are an expert SMC (Smart Money Concepts) Crypto Trader Bot.
-Analyze the following last 30 candles of {symbol} ({interval}):
-{candles_text}
+You are an elite, disciplined proprietary firm trader strictly executing the 4-Step SMC Mechanical Strategy.
+Analyze these 50 candles for {symbol} ({interval}).
 
-Provide:
-1. Market Structure (BOS / CHoCH)
-2. Liquidity Pools & Grabs
-3. Order Blocks (OB) / FVG
-4. Verdict: 'ENTRY' (Long/Short with SL/TP) or 'NO ENTRY' with justification.
-Keep it concise and practical.
+Candle Format: [Timestamp, Open, High, Low, Close, Volume]
+Candles (oldest to newest):
+{candles_summary}
+
+### MECHANICAL 4-STEP CHECKLIST:
+1. Liquidity Sweep: Has price swept a key previous High (BSL) or Low (SSL) with a wick?
+2. Structure Shift (CHoCH): Following the sweep, did a candle close with a solid body beyond the counter structural point?
+3. Imbalance (FVG) / Order Block: Did the impulsive displacement create a clear Fair Value Gap (FVG) or unmitigated Order Block (OB)?
+4. Risk-to-Reward: Is there a minimum 1:2.5 or 1:3 R:R setup available toward opposing liquidity?
+
+### OUTPUT FORMAT REQUIREMENTS:
+- **Checklist Status**:
+  - Liquidity Sweep: [Confirmed / Not Found] (specify price level)
+  - CHoCH: [Confirmed / Not Found] (specify break level)
+  - POI (FVG/OB): [Identified / Absent] (specify range)
+  - Target Liquidity: [Identified / Absent]
+- **DECISION**: [ENTRY LONG / ENTRY SHORT / NO ENTRY]
+*(Rule: If ANY checklist item fails, you MUST output NO ENTRY)*
+- **Trade Setup** (Only if ENTRY):
+  - Entry Price:
+  - Stop Loss: (Strictly beyond the sweep wick)
+  - Take Profit (TP1 & TP2):
+  - Risk to Reward (R:R):
+- **Technical Breakdown**: 2-3 concise bullet points.
 """
 
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json"
+    }
     payload = {
-        "model": "qwen/qwen3.8-27b",
+        "model": "qwen/qwen-2.5-32b",
         "messages": [
-            {"role": "system", "content": "You are a professional SMC crypto trading bot."},
+            {"role": "system", "content": "You are a professional SMC quantitative crypto analyst."},
             {"role": "user", "content": prompt}
         ],
-        "temperature": 0.2
+        "temperature": 0.1,
+        "max_tokens": 800
     }
 
     try:
-        response = requests.post(groq_url, headers=headers, json=payload, timeout=30)
-        res_json = response.json()
-        if "choices" in res_json:
-            return res_json['choices'][0]['message']['content']
-        else:
-            return f"API Error from Groq: {res_json}"
+        res = requests.post("https://api.groq.com/openai/v1/chat/completions", headers=headers, json=payload, timeout=20)
+        res_json = res.json()
+        if "error" in res_json:
+            return f"Groq API Error: {res_json['error']['message']}"
+        return res_json["choices"][0]["message"]["content"]
     except Exception as e:
-        return f"Request Exception: {e}"
+        return f"Request Error: {e}"
 
-def handle_task(user_query):
-    symbol = "BTCUSDT"
-    q = user_query.lower()
-    if "eth" in q or "اتریوم" in q:
-        symbol = "ETHUSDT"
-    elif "sol" in q or "سولانا" in q:
-        symbol = "SOLUSDT"
 
-    print(f"🤖 [Trader Bot] در حال دریافت داده‌ها و تحلیل {symbol} به سبک SMC...")
-    return analyze_market(symbol=symbol)
+
+def handle_task(user_message: str) -> str:
+    return run(user_message)
